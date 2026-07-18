@@ -506,5 +506,89 @@ during implementation are hard to undo.
 
 ---
 
-*[CE] = Claude edit, added 2026-05-09. All [CE] blocks should be reviewed and either
-confirmed, revised, or removed before this spec is considered final.*
+## 10. Implementation Status (as of 2026-07-18)
+
+The core v0.1 implementation is complete and `pip install -e .` works on Linux.
+
+### What is done
+
+- `src/pybhc.cpp` — pybind11 binding layer wrapping the full bhc 2D lifecycle
+- `pybhc/__init__.py` — `BHCRun`, `BoundaryCondition`, exception classes, xarray wrapping
+- `CMakeLists.txt` — uses `ExternalProject_Add` to build bellhopcuda in its own CMake
+  invocation (avoids submodule `CMAKE_SOURCE_DIR` issue without requiring a fork)
+- `pyproject.toml` — `numpy` and `xarray` dependencies added
+- One patch to the bellhopcuda submodule: `config/CMakeLists.txt` guards the clang-format
+  git hook installer with `if(IS_DIRECTORY "${PROJECT_SOURCE_DIR}/.git")` so it is skipped
+  when `.git` is a submodule file rather than a directory. All other submodule files are
+  unmodified.
+
+### Build notes
+
+- bellhopcuda is statically linked into `_pybhc.so` — no bundled `.so` runtime dependency
+- bellhopcuda build artifacts land in `extern/bellhopcuda/bin/` (its own CMake puts outputs
+  in `${CMAKE_SOURCE_DIR}/bin`). This directory should be in `.gitignore`.
+- The `static_assert(sizeof(bhc::real) == sizeof(double))` in `pybhc.cpp` guards against
+  accidentally building with `BHC_USE_FLOATS`.
+- Submodules must be initialized before `pip install` (`git submodule update --init --recursive`).
+
+### Known implementation decisions
+
+- **Flat-bottom geometry**: `extsetup_bathymetry` is always called even for a flat bottom,
+  because the default geometry from `setup(FileRoot=nullptr)` has points at 5000 m which
+  fails validation when the SSP only covers a shallower ocean.
+- **Auto beam angles**: when `beam_angles=None` and `n_beams=None`, `alpha.n` is left
+  as-is after `setup()` — the `Default()` call inside `setup()` already auto-estimates a
+  valid count and fills the angles array. Do not override it to 0.
+- **n_beams without beam_angles**: the Python layer generates `linspace(-80°, 80°, n_beams)`
+  as explicit angles rather than trying to set only the count in the C++ struct.
+- **Receiver depth precision**: `Pos->Rz` is `float*` in bhc regardless of `BHC_USE_FLOATS`;
+  the Python layer casts `float64` receiver depths to `float32` before passing them.
+
+---
+
+## 11. Next Steps
+
+### Immediate (needed to call v0.1 complete)
+
+1. **Numerical validation** — run the isovelocity flat-bottom scenario through the
+   bellhopcuda CLI (binaries in `cli-testing/bin/`) and compare TL values against
+   `pybhc.BHCRun.execute()` output. The shapes and warnings are confirmed correct;
+   actual pressure values have not been spot-checked against a reference yet.
+
+2. **Test suite** — implement `tests/test_basic.py` per the strategy in §7:
+   - Shape and dtype checks for a coherent TL run
+   - Verify `BHCSetupError` is raised on bad input (e.g. empty source_depths)
+   - Golden fixture comparison once CLI reference outputs are generated
+
+3. **`.gitignore`** — add `extern/bellhopcuda/bin/` (build artifacts from ExternalProject)
+
+### Near-term (v0.1 polish)
+
+4. **macOS CI** — test the build on macOS; the ExternalProject approach should work
+   unmodified but has not been verified.
+
+5. **Upstream the submodule patch** — the `IS_DIRECTORY .git` guard in
+   `extern/bellhopcuda/config/CMakeLists.txt` is a genuine bug fix for any user building
+   bellhopcuda as a git submodule. Worth opening a PR against the upstream repo so we can
+   eventually drop our local patch.
+
+6. **`pip install` from a fresh clone** — verify the full workflow: `git clone --recursive`,
+   `pip install .`, `import pybhc`. The editable install has been tested; a non-editable
+   wheel install has not.
+
+### Later (post v0.1)
+
+7. **Binary wheels** via `cibuildwheel` on GitHub Actions — see §8. Requires verifying
+   that the ExternalProject build works inside the `cibuildwheel` container environment.
+
+8. **Ray / eigenray / arrivals output** — `run_type` "rays", "eigenrays", and "arrivals"
+   are accepted by the Python API and dispatched to bhc correctly, but `execute()` always
+   returns the `uAllSources` TL array regardless. These need their own output paths in
+   `run_2d()` and corresponding `xr.Dataset` structures.
+
+9. **Range-dependent SSP** — deferred to v0.2 per the original spec. The `extsetup_ssp_quad`
+   path is already documented in `docs/`.
+
+---
+
+*[CE] = Claude edit. Sections 1–9 added 2026-05-09. Sections 10–11 added 2026-07-18.*
